@@ -56,7 +56,7 @@ export async function fetchMarket(venue: Venue, symbol: string = examples[venue]
     assert(new D(minimum).gt(0) || new D(notional).gt(0));
     return {
       venue,
-      market,
+      market: market as "spot" | "perp",
       symbol,
       last: numeric(last),
       bid: buy,

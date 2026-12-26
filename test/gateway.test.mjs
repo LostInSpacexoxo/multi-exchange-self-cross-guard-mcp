@@ -187,3 +187,28 @@ test("a different terminal state cannot confirm cancel-resting", async (t) => {
   assert.equal(r.action, "reject");
   assert.equal(f.count, 1);
 });
+test("missing credentials reject before reservation or private traffic", async (t) => {
+  const { g, f } = await setup(t, true);
+  delete process.env.BINANCE_SECRET;
+  await assert.rejects(g.submitGuardedOrder(live), /credentials/);
+  assert.equal(g.listRegisteredOrders().orders.length, 0);
+  assert.equal(f.calls.length, 0);
+});
+test("Hyperliquid rounds significant figures across a power of ten", () => {
+  const args = {
+    ...order,
+    venue: "hyperliquid",
+    symbol: "BTC",
+    market: "perp",
+    price: "10000",
+    quantity: "0.001",
+    policy: "reprice",
+    maxDeviation: "0.1",
+  };
+  const result = plan(args, { ...rules, tick: "0.1" }, [{ ...resting, ...args, side: "sell" }], now);
+  assert.equal(result.price, "9999.9");
+  assert.equal(
+    plan({ ...args, price: "49331.2", side: "sell" }, { ...rules, tick: "0.1" }, [], now).price,
+    "49332",
+  );
+});

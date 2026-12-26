@@ -74,9 +74,14 @@ export function plan(input: Intent, m: Market, history: Order[], now: number) {
     open: open.length - (policy === "cancel-resting" ? crossing.length : 0) < caps.open,
   };
   for (const [name, ok] of Object.entries(checks)) if (!reason && !ok) reason = `Failed ${name} check`;
+  const action: NonNullable<Intent["policy"]> | "submit" = reason
+    ? "reject"
+    : crossing.length
+      ? policy
+      : "submit";
   return {
     input,
-    action: reason ? "reject" : crossing.length ? policy : "submit",
+    action,
     reason:
       reason ||
       (crossing.length

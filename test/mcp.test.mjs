@@ -109,3 +109,20 @@ test("CLI JSON persistence, strict flags and remote bind refusal", async (t) => 
   assert.equal((await cli(["list", "--key", "fake"], env)).code, 1);
   assert.equal((await cli(["serve", "--http", "--host", "0.0.0.0"], env)).code, 1);
 });
+test("two live CLI processes cannot reserve opposite orders in one file", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const env = { GUARD_DB: database(), ...fakeEnv("binance") };
+  const results = await Promise.all(
+    [order, { ...order, side: "sell", strategy: "B" }].map((o) =>
+      cli(["submit", JSON.stringify(o), "--live", "--confirm"], env),
+    ),
+  );
+  for (const result of results) {
+    assert.equal(result.code, 0);
+    assert.match(result.err, /referral code/);
+    assert.ok(!result.err.includes(env.BINANCE_KEY) && !result.out.includes(env.BINANCE_SECRET));
+  }
+  assert.deepEqual(results.map((r) => JSON.parse(r.out).action).sort(), ["reject", "submit"]);
+  assert.equal(f.count, 1);
+});

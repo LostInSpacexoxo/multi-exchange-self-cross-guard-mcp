@@ -18,6 +18,9 @@ export {
 export { caps } from "./plan.js";
 export { fetchMarket, listVenues, type Market };
 
+export type Mode = "dry-run" | "live";
+export type Plan = ReturnType<typeof plan> & { mode: Mode };
+export type Submission = Plan & { cancellations: Order[]; order?: Order };
 type Confirm = { confirm?: boolean };
 type Auth = ReturnType<typeof credentials>;
 async function marketFor(o: Intent) {
@@ -44,7 +47,7 @@ export class Gateway {
   #require(confirm?: boolean) {
     assert(!this.#live || confirm === true, "Live operation requires explicit confirmation");
   }
-  #plan(input: Intent, m: Market) {
+  #plan(input: Intent, m: Market): Plan {
     fresh(m.asOf);
     const now = Date.now();
     return {
@@ -52,15 +55,15 @@ export class Gateway {
       ...plan(input, m, this.#db.list(Math.min(now - (now % 86400000), now - 3600000)), now),
     };
   }
-  listRegisteredOrders(filter: Filter = {}) {
+  listRegisteredOrders(filter: Filter = {}): { mode: Mode; orders: Order[] } {
     const f = schemas.list_registered_orders.parse(filter);
     return { mode: this.mode, orders: this.#db.list().filter((o) => matches(o, f)) };
   }
-  async checkSelfCross(order: Intent) {
+  async checkSelfCross(order: Intent): Promise<Plan> {
     const o = schemas.check_self_cross.parse(order);
     return this.#plan(o, await marketFor(o));
   }
-  async submitGuardedOrder(order: Intent & Confirm) {
+  async submitGuardedOrder(order: Intent & Confirm): Promise<Submission> {
     const { confirm, ...o } = schemas.submit_guarded_order.parse(order);
     this.#require(confirm);
     const auth = this.#live ? credentials(o.venue) : undefined,
@@ -176,7 +179,9 @@ export class Gateway {
     }
     return latest;
   }
-  async cancelOwnedOrder(input: { id: string; strategy: string } & Confirm) {
+  async cancelOwnedOrder(
+    input: { id: string; strategy: string } & Confirm,
+  ): Promise<{ mode: Mode; order: Order }> {
     const { confirm, id, strategy } = schemas.cancel_owned_order.parse(input);
     this.#require(confirm);
     const row = this.#db.list().find((o) => o.id === id);
@@ -186,7 +191,9 @@ export class Gateway {
       order: await this.#cancel(id, strategy, this.#live ? credentials(row.venue) : undefined),
     };
   }
-  async reconcileOrders(input: Filter & Confirm = {}) {
+  async reconcileOrders(
+    input: Filter & Confirm = {},
+  ): Promise<{ mode: Mode; orders: Order[]; unresolved: string[] }> {
     const { confirm, ...filter } = schemas.reconcile_orders.parse(input);
     this.#require(confirm);
     const orders: Order[] = [],
