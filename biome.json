@@ -1,1 +1,4 @@
-{"formatter":{"indentStyle":"space","lineWidth":105},"linter":{"rules":{"preset":"recommended"}}}
+{
+  "formatter": { "indentStyle": "space", "lineWidth": 105 },
+  "linter": { "rules": { "preset": "recommended" } }
+}
