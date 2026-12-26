@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import "./redirect.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { listVenues } from "../dist/market.js";
 import { examples, venues } from "../dist/model.js";
-import { adapter, credentials } from "../dist/private.js";
+import { adapter, clientId, credentials } from "../dist/private.js";
 import { fakeEnv, fixture } from "./fixture.mjs";
 
 test("keyless SDKs parse live-shaped markets and isolate stale/failed venues", async (t) => {
@@ -38,7 +39,14 @@ test("SDK signed orders carry native attribution on the wire", async (t) => {
     Object.assign(process.env, fakeEnv(v));
     f.calls.length = 0;
     const result = await adapter(
-      { venue: v, symbol: examples[v], price: "100", quantity: "0.1", side: "buy" },
+      {
+        venue: v,
+        clientId: clientId(v, randomUUID()),
+        symbol: examples[v],
+        price: "100",
+        quantity: "0.1",
+        side: "buy",
+      },
       credentials(v),
     ).place();
     assert.equal(result.state, "open");
@@ -68,6 +76,7 @@ test("SDK signed orders carry native attribution on the wire", async (t) => {
         break;
       case "htx":
         assert.ok(q.Signature);
+        assert.match(d["client-order-id"], /^AA8568bd0c/);
         assert.equal(d.channel_code, "AA8568bd0c");
         break;
       case "binance":
@@ -94,5 +103,36 @@ test("SDK signed orders carry native attribution on the wire", async (t) => {
         break;
       }
     }
+  }
+});
+test("all ten SDKs parse partial fills and sign owned cancellations", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  f.filled = "0.1";
+  for (const v of venues) {
+    Object.assign(process.env, fakeEnv(v));
+    const c = adapter(
+      {
+        venue: v,
+        symbol: examples[v],
+        price: "100",
+        quantity: "0.3",
+        side: "buy",
+        exchangeId: "123",
+        remaining: "0.3",
+      },
+      credentials(v),
+    );
+    assert.equal((await c.read()).remaining, "0.2", v);
+    await c.cancel();
+    const last = f.calls.at(-1);
+    assert.ok(
+      last.path !== "/info" &&
+        (last.query.signature ||
+          last.query.Signature ||
+          last.data.signature ||
+          Object.keys(last.headers).some((h) => /authorization|sign$/.test(h))),
+      v,
+    );
   }
 });

@@ -139,6 +139,12 @@ test("confirmed cancellation permits placement, errors hold budget and never ret
   assert.equal((await g.reconcileOrders({ confirm: true })).unresolved.length, 1);
   assert.equal(f.count, 3);
   assert.equal((await g.checkSelfCross(order)).action, "reject");
+  f.echo = true;
+  f.status = "NEW";
+  const recovered = await g.reconcileOrders({ confirm: true });
+  assert.equal(recovered.orders[0].exchangeId, "3");
+  assert.equal(recovered.orders[0].state, "open");
+  assert.equal(f.count, 3);
 });
 for (const liveMode of [true, false])
   test(`durable rolling and open caps live=${liveMode}`, async (t) => {
@@ -150,3 +156,34 @@ for (const liveMode of [true, false])
     assert.equal(r.checks.open, false);
     assert.equal(r.checks.hour, false);
   });
+test("partial cancellation sequence stops before placement and does not repeat either write", async (t) => {
+  const { g, f } = await setup(t, true);
+  await g.submitGuardedOrder({ ...live, price: "99" });
+  await g.submitGuardedOrder(live);
+  f.status = "CANCELED";
+  f.fail = (c) => c.method === "DELETE" && c.query.orderId === "1";
+  const attempt = await g.submitGuardedOrder({
+    ...sell,
+    price: "99",
+    policy: "cancel-resting",
+    confirm: true,
+  });
+  assert.equal(attempt.action, "reject");
+  assert.deepEqual(
+    attempt.cancellations.map((c) => c.state),
+    ["cancelled", "cancelling"],
+  );
+  assert.deepEqual(
+    f.calls.filter((c) => c.method === "DELETE").map((c) => c.query.orderId),
+    ["2", "1"],
+  );
+  assert.equal(f.count, 2);
+});
+test("a different terminal state cannot confirm cancel-resting", async (t) => {
+  const { g, f } = await setup(t, true);
+  await g.submitGuardedOrder(live);
+  f.status = "EXPIRED";
+  const r = await g.submitGuardedOrder({ ...sell, policy: "cancel-resting", confirm: true });
+  assert.equal(r.action, "reject");
+  assert.equal(f.count, 1);
+});

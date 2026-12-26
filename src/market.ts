@@ -12,7 +12,9 @@ import { assert, D, examples, network, type Venue, validPair, venues } from "./m
 
 type N = number | string;
 function unit(n?: N) {
-  assert(n !== "" && Number.isInteger(Number(n)) && Number(n) >= 0 && Number(n) <= 20);
+  assert(
+    (typeof n === "number" || typeof n === "string") && /^\d{1,2}$/.test(String(n)) && Number(n) <= 20,
+  );
   return new D(10).pow(-Number(n)).toFixed();
 }
 function numeric(x: unknown, zero = false) {

@@ -1,7 +1,7 @@
 import type { Market } from "./market.js";
 import { D, type Intent, type Order } from "./model.js";
 
-export const caps = { order: 100, hour: 250, day: 500, open: 3 } as const;
+export const caps = Object.freeze({ order: 100, hour: 250, day: 500, open: 3 } as const);
 export function active(o: Order) {
   return ["pending", "ambiguous", "open", "cancelling"].includes(o.state);
 }

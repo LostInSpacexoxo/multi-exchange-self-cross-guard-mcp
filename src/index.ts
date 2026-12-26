@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { Journal, matches } from "./journal.js";
 import { fetchMarket, fresh, listVenues, type Market } from "./market.js";
 import { assert, type Filter, type Intent, type Order, schemas, validPair } from "./model.js";
 import { active, plan } from "./plan.js";
-import { adapter, credentials } from "./private.js";
+import { adapter, clientId, credentials } from "./private.js";
 
 export {
   disclosure,
@@ -76,9 +77,11 @@ export class Gateway {
           return { decision };
         }
         const { price, quantity, notional } = decision;
+        const id = randomUUID();
         const entry: Order = {
           ...o,
-          id: randomUUID(),
+          id,
+          ...(auth ? { clientId: clientId(o.venue, id) } : {}),
           price,
           quantity,
           remaining: quantity,
@@ -159,11 +162,19 @@ export class Gateway {
     } catch {
       return row;
     }
-    try {
-      return this.#db.update(row, await client.read());
-    } catch {
-      return row;
+    // Acknowledgements may precede the matching engine. Poll status only.
+    let latest = row;
+    for (const wait of [0, 250, 750]) {
+      if (wait) await delay(wait);
+      try {
+        const update = await adapter(latest, auth).read();
+        latest = this.#db.update(latest, update);
+        if (latest.state !== "cancelling") break;
+      } catch {
+        break;
+      }
     }
+    return latest;
   }
   async cancelOwnedOrder(input: { id: string; strategy: string } & Confirm) {
     const { confirm, id, strategy } = schemas.cancel_owned_order.parse(input);
@@ -188,7 +199,7 @@ export class Gateway {
       try {
         const auth = credentials(o.venue);
         this.#db.owned(o.id, auth.owner);
-        assert(o.exchangeId);
+        assert(o.exchangeId || (o.clientId && o.venue !== "coinbase"));
         orders.push(this.#db.update(o, await adapter(o, auth).read()));
       } catch {
         unresolved.push(o.id);

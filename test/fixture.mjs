@@ -68,11 +68,42 @@ function response({ path: p, data, method, query }, state) {
   const book = { bids, asks, ts, time: ts };
   const ku = (data) => ({ code: "200000", data });
   const ok = (data) => ({ code: "0", msg: "", data: [data] });
-  const bg = (value) => ({ code: "00000", data: Array.isArray(value) ? value : value });
+  const bg = (value) => ({ code: "00000", data: value });
   const by = (value) => ({ retCode: 0, result: value, time: ts });
   const kr = (result) => ({ error: [], result });
   const hx = (value) => ({ status: "ok", ts, ...value });
   switch (p) {
+    case "/api/v4/spot/orders/123":
+      return { id: "123", currency_pair, status: "open", left: "0.2" };
+    case "/api/v1/hf/orders/123":
+      return ku({ id: "123", symbol: instId, active: true, dealSize: "0.1" });
+    case "/api/v3/brokerage/orders/batch_cancel":
+      return { results: [{ success: true, order_id: "123" }] };
+    case "/api/v3/brokerage/orders/historical/123":
+      return { order: { order_id: "123", product_id, status: "OPEN", filled_size: "0.1" } };
+    case "/v1/order/orders/123/submitcancel":
+      return hx({ data: "123" });
+    case "/v1/order/orders/123":
+      return hx({
+        data: { id: 123, symbol: "btcusdt", state: "partial-filled", "field-amount": "0.1" },
+      });
+    case "/0/private/CancelOrder":
+      return kr({ count: 1 });
+    case "/0/private/QueryOrders":
+      return kr({ 123: { status: "open", vol_exec: "0.1" } });
+    case "/v5/order/cancel":
+      return by({ orderId: "123" });
+    case "/v5/order/history":
+      return by({
+        list: [{ symbol, orderId: "123", orderStatus: "PartiallyFilled", cumExecQty: "0.1" }],
+      });
+    case "/api/v5/trade/cancel-order":
+      return ok({ sCode: "0", ordId: "123" });
+    case "/api/v2/spot/trade/cancel-order":
+      return bg({ orderId: "123" });
+    case "/api/v2/spot/trade/orderInfo":
+      return bg([{ orderId: "123", symbol, status: "partially_filled", baseVolume: "0.1" }]);
+
     case "/api/v4/spot/tickers":
       return [{ last: "100", currency_pair }];
     case "/api/v4/spot/order_book":
@@ -140,6 +171,10 @@ function response({ path: p, data, method, query }, state) {
         allPerpMetas: [{ universe: [{ name: "BTC", szDecimals: 3, maxLeverage: 10 }] }],
         perpDexs: [null],
         maxBuilderFee: 100,
+        orderStatus: {
+          status: "order",
+          order: { status: "open", order: { oid: 123, coin: "BTC", sz: "0.2" } },
+        },
       }[data.type];
     case "/exchange":
       return {
@@ -189,7 +224,8 @@ function response({ path: p, data, method, query }, state) {
     case "/api/v3/order":
       return {
         symbol,
-        orderId: method === "POST" ? ++state.count : Number(query.orderId),
+        orderId: method === "POST" ? ++state.count : Number(query.orderId ?? state.count),
+        clientOrderId: state.echo ? query.origClientOrderId : undefined,
         status: state.status,
         executedQty: state.filled,
       };
@@ -217,7 +253,7 @@ function response({ path: p, data, method, query }, state) {
     case "/api/v5/public/instruments":
       return ok({ instId, state: "live", tickSz: "0.01", lotSz: "0.001", minSz: "0.001" });
     case "/api/v5/trade/order":
-      return ok({ sCode: "0", ordId: "123" });
+      return ok({ sCode: "0", ordId: "123", instId, state: "partially_filled", accFillSz: "0.1" });
     case "/api/v2/spot/market/tickers":
       return bg([{ symbol, lastPr: "100", ts }]);
     case "/api/v2/spot/market/orderbook":

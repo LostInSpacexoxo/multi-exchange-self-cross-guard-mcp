@@ -34,6 +34,26 @@ export function credentials(v: Venue) {
   };
 }
 
+// Persist the request identifier before sending. Keep SDK-generated prefixes.
+export function clientId(venue: Venue, id: string) {
+  const compact = id.replaceAll("-", "");
+  switch (venue) {
+    case "binance":
+      return new Binance({ disableTimeSync: true }, network).generateNewOrderId();
+    case "coinbase":
+      return new Coinbase({}, network).generateNewOrderId();
+    case "htx":
+      return new Htx({}, network).generateNewOrderID();
+    case "gateio":
+      return `t-${compact.slice(0, 24)}`;
+    case "hyperliquid":
+      return `0x${compact}`;
+    case "kraken":
+      return undefined;
+    default:
+      return compact;
+  }
+}
 function integer(x: string) {
   const n = Number(x);
   assert(Number.isSafeInteger(n) && String(n) === x);
@@ -45,7 +65,7 @@ function exact(x: string) {
   return n;
 }
 function same(x: unknown, y: string) {
-  assert(String(x) === y);
+  assert((typeof x === "string" || Number.isSafeInteger(x)) && String(x) === y);
 }
 type Update = Pick<Order, "state" | "remaining" | "exchangeId">;
 export function adapter(
@@ -56,6 +76,17 @@ export function adapter(
   const options = { apiKey: key, apiSecret: secret };
   const { venue, symbol, side, price, quantity: size } = o;
   const id = o.exchangeId ?? "";
+  const cid = o.clientId;
+  // Lookup by client ID is safe only when the exchange echoes that exact ID.
+  function identified(received: unknown, echo: unknown, update: Update) {
+    if (id) {
+      same(received, id);
+      return update;
+    }
+    assert(cid);
+    same(echo, cid);
+    return { ...update, exchangeId: accepted(received).exchangeId };
+  }
   const upper = side === "buy" ? "BUY" : "SELL";
   function accepted(x: unknown, filled = false): Update {
     assert(
@@ -72,15 +103,12 @@ export function adapter(
         "canceled",
         "partiallyfilledcanceled",
         "partial-canceled",
-        "expired",
-        "expired_in_match",
-        "deactivated",
-        "rejected",
-        "failed",
         "partially_canceled",
       ].includes(name)
     )
       return { state: "cancelled", remaining: "0" };
+    if (name && ["expired", "expired_in_match", "deactivated", "rejected", "failed"].includes(name))
+      return { state: "rejected", remaining: "0" };
     if (name === "filled" || name === "closed") return { state: "filled", remaining: "0" };
     assert(
       name &&
@@ -93,19 +121,22 @@ export function adapter(
           "partially_filled",
           "partial_fill",
           "partial-filled",
-          "partiallyfilled",
           "pending",
-          "partially_filled",
         ].includes(name),
     );
-    const remaining = left !== undefined ? new D(left) : new D(size).minus(done ?? "NaN");
+    const value = left ?? done;
+    assert(
+      (typeof value === "number" || typeof value === "string") &&
+        /^\d+(?:\.\d+)?(?:e-\d+)?$/.test(String(value)),
+    );
+    const remaining = left !== undefined ? new D(value) : new D(size).minus(value);
     assert(remaining.gt(0) && remaining.lte(o.remaining));
     return { state: o.state === "cancelling" ? "cancelling" : "open", remaining: remaining.toFixed() };
   }
   switch (venue) {
     case "gateio": {
       const c = new Gate(options, network),
-        p = { currency_pair: symbol, order_id: id };
+        p = { currency_pair: symbol, order_id: id || cid || "" };
       return {
         place: async () =>
           accepted(
@@ -113,6 +144,7 @@ export function adapter(
               await c.submitSpotOrder({
                 currency_pair: symbol,
                 account: "spot",
+                text: cid,
                 side,
                 type: "limit",
                 amount: size,
@@ -123,9 +155,9 @@ export function adapter(
         cancel: () => c.cancelSpotOrder(p),
         read: async () => {
           const r = await c.getSpotOrder(p);
-          same(r.id, id);
+
           same(r.currency_pair, symbol);
-          return status(r.status, undefined, r.left);
+          return identified(r.id, r.text, status(r.status, undefined, r.left));
         },
       };
     }
@@ -134,14 +166,25 @@ export function adapter(
         p = { symbol, orderId: id };
       return {
         place: async () =>
-          accepted((await c.submitHFOrder({ symbol, side, type: "limit", size, price })).data.orderId),
+          accepted(
+            (await c.submitHFOrder({ clientOid: cid, symbol, side, type: "limit", size, price })).data
+              .orderId,
+          ),
         cancel: () => c.cancelHFOrder(p),
         read: async () => {
-          const r = (await c.getHFOrderDetailsByOrderId(p)).data;
-          same(r.id, id);
+          const r = (
+            id
+              ? await c.getHFOrderDetailsByOrderId(p)
+              : await c.getHFOrderDetailsByClientOid({ symbol, clientOid: cid ?? "" })
+          ).data;
+
           same(r.symbol, symbol);
-          assert(typeof r.active === "boolean");
-          return status(r.active ? "open" : r.cancelExist ? "cancelled" : "filled", r.dealSize);
+          assert(typeof r.active === "boolean" && (r.active || typeof r.cancelExist === "boolean"));
+          return identified(
+            r.id,
+            r.clientOid,
+            status(r.active ? "open" : r.cancelExist ? "cancelled" : "filled", r.dealSize),
+          );
         },
       };
     }
@@ -151,6 +194,7 @@ export function adapter(
         place: async () => {
           const r = await c.submitOrder({
             product_id: symbol,
+            client_order_id: cid,
             side: upper,
             order_configuration: {
               limit_limit_gtc: { base_size: size, limit_price: price, post_only: false },
@@ -177,6 +221,7 @@ export function adapter(
             (
               await c.submitOrder({
                 "account-id": extra,
+                "client-order-id": cid,
                 symbol,
                 type: `${side}-limit`,
                 amount: size,
@@ -186,10 +231,11 @@ export function adapter(
           ),
         cancel: () => c.cancelOrderById(p),
         read: async () => {
-          const r = (await c.getOrder(p)).data;
-          same(r.id, id);
+          const r = (id ? await c.getOrder(p) : await c.getOrderByClientId({ clientOrderId: cid ?? "" }))
+            .data;
+
           same(r.symbol, symbol);
-          return status(r.state, r["field-amount"]);
+          return identified(r.id, r["client-order-id"], status(r.state, r["field-amount"]));
         },
       };
     }
@@ -197,7 +243,7 @@ export function adapter(
       const c = new Hyper({ privateKey: secret, accountAddress: key }, network);
       return {
         place: async () => {
-          const r = await c.submitLimitOrder({ symbol, side, price, size });
+          const r = await c.submitLimitOrder({ clientOrderId: cid, symbol, side, price, size });
           assert(r.status === "ok");
           const s = r.response.data.statuses[0];
           assert(!("error" in s));
@@ -205,11 +251,15 @@ export function adapter(
         },
         cancel: () => c.cancelOrders({ cancels: [{ a: symbol, o: integer(id) }] }),
         read: async () => {
-          const r = await c.getOrderStatus({ user: key, oid: id });
+          const r = await c.getOrderStatus({ user: key, oid: id || cid || "" });
           assert(r.status === "order");
-          same(r.order.order.oid, id);
+
           same(r.order.order.coin, symbol);
-          return status(r.order.status, undefined, r.order.order.sz);
+          return identified(
+            r.order.order.oid,
+            r.order.order.cloid,
+            status(r.order.status, undefined, r.order.order.sz),
+          );
         },
       };
     }
@@ -240,6 +290,7 @@ export function adapter(
                 side: upper,
                 type: "LIMIT",
                 timeInForce: "GTC",
+                newClientOrderId: cid,
                 quantity: exact(size),
                 price: exact(price),
               })
@@ -247,10 +298,12 @@ export function adapter(
           ),
         cancel: () => c.cancelOrder({ symbol, orderId: integer(id) }),
         read: async () => {
-          const r = await c.getOrder({ symbol, orderId: integer(id) });
-          same(r.orderId, id);
+          const r = await c.getOrder(
+            id ? { symbol, orderId: integer(id) } : { symbol, origClientOrderId: cid },
+          );
+
           same(r.symbol, symbol);
-          return status(r.status, r.executedQty);
+          return identified(r.orderId, r.clientOrderId, status(r.status, r.executedQty));
         },
       };
     }
@@ -265,6 +318,7 @@ export function adapter(
             side: side === "buy" ? "Buy" : "Sell",
             orderType: "Limit",
             qty: size,
+            orderLinkId: cid,
             price,
           });
           assert(r.retCode === 0);
@@ -272,12 +326,14 @@ export function adapter(
         },
         cancel: () => c.cancelOrder(p),
         read: async () => {
-          const data = await c.getHistoricOrders(p);
+          const data = await c.getHistoricOrders(
+            id ? p : { category: "spot", symbol, orderLinkId: cid },
+          );
           assert(data.retCode === 0);
           const r = data.result.list[0];
-          same(r.orderId, id);
+
           same(r.symbol, symbol);
-          return status(r.orderStatus, r.cumExecQty);
+          return identified(r.orderId, r.orderLinkId, status(r.orderStatus, r.cumExecQty));
         },
       };
     }
@@ -289,6 +345,7 @@ export function adapter(
           const [r] = await c.submitOrder({
             instId: symbol,
             tdMode: "cash",
+            clOrdId: cid,
             side,
             ordType: "limit",
             sz: size,
@@ -299,10 +356,10 @@ export function adapter(
         },
         cancel: () => c.cancelOrder(p),
         read: async () => {
-          const [r] = await c.getOrderDetails(p);
-          same(r.ordId, id);
+          const [r] = await c.getOrderDetails(id ? p : { instId: symbol, clOrdId: cid });
+
           same(r.instId, symbol);
-          return status(r.state, r.accFillSz);
+          return identified(r.ordId, r.clOrdId, status(r.state, r.accFillSz));
         },
       };
     }
@@ -312,15 +369,24 @@ export function adapter(
       return {
         place: async () =>
           accepted(
-            (await c.spotSubmitOrder({ symbol, side, orderType: "limit", force: "gtc", price, size }))
-              .data.orderId,
+            (
+              await c.spotSubmitOrder({
+                clientOid: cid,
+                symbol,
+                side,
+                orderType: "limit",
+                force: "gtc",
+                price,
+                size,
+              })
+            ).data.orderId,
           ),
         cancel: () => c.spotCancelOrder(p),
         read: async () => {
-          const [r] = (await c.getSpotOrder(p)).data;
-          same(r.orderId, id);
+          const [r] = (await c.getSpotOrder(id ? { orderId: id } : { clientOid: cid })).data;
+
           same(r.symbol, symbol);
-          return status(r.status, r.baseVolume);
+          return identified(r.orderId, r.clientOid, status(r.status, r.baseVolume));
         },
       };
     }

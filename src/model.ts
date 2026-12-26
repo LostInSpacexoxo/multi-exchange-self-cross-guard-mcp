@@ -63,6 +63,7 @@ export type Filter = z.infer<typeof filters>;
 export type Order = Intent & {
   id: string;
   exchangeId?: string;
+  clientId?: string;
   created: number;
   remaining: string;
   notional: string;
